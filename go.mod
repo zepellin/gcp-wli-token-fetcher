@@ -2,6 +2,6 @@ module gcp-wli-token-fetcher
 
 go 1.24.3
 
-toolchain go1.27.3
+toolchain go1.27.4
 
 require github.com/golang-jwt/jwt/v5 v5.4.0
