@@ -10,10 +10,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+// maxResponseSize bounds the memory used for a metadata server response. It is
+// far larger than any identity token.
+const maxResponseSize = 1 << 20
 
 // GSA identifies the Google Service Account to fetch identity tokens for.
 type GSA struct {
@@ -22,18 +27,29 @@ type GSA struct {
 	Scope    string // Optional scope for the GSA token, omitted from the request when empty
 }
 
-var client = &http.Client{Timeout: 10 * time.Second}
+var client = newClient()
 
-// RefreshToken ensures the token file contains a token that stays valid for
-// at least renewThreshold. It fetches a new token from the metadata server
-// when the existing one is missing, unparseable, or expiring soon, and writes
-// it atomically so readers never observe a partial token.
+// newClient returns an HTTP client that ignores HTTP_PROXY. The metadata server
+// is local to the node, and a proxy would see the token in clear text.
+func newClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second}
+}
+
+// RefreshToken ensures the token file contains a token for g.Audience that
+// stays valid for at least renewThreshold. It fetches a new token from the
+// metadata server when the existing one is missing, unparseable, issued for
+// another audience, or expiring soon, and writes it atomically so readers never
+// observe a partial token. On error the existing file is left untouched.
 func (g *GSA) RefreshToken(ctx context.Context, tokenFile, metadataServerURL string, renewThreshold time.Duration) error {
 	if existing, err := os.ReadFile(tokenFile); err == nil {
 		expIn, err := tokenExpiresIn(string(existing))
 		switch {
 		case err != nil:
 			slog.Warn("could not parse existing token, renewing", "error", err)
+		case !hasAudience(string(existing), g.Audience):
+			slog.Info("existing token is for another audience, renewing", "audience", g.Audience)
 		case expIn > renewThreshold:
 			slog.Debug("token still valid, skipping renewal", "expiresIn", expIn.String(), "threshold", renewThreshold.String())
 			return nil
@@ -48,9 +64,16 @@ func (g *GSA) RefreshToken(ctx context.Context, tokenFile, metadataServerURL str
 	if err != nil {
 		return err
 	}
+	expIn, err := tokenExpiresIn(string(token))
+	if err != nil {
+		return fmt.Errorf("metadata server response is not a usable token: %w", err)
+	}
 
-	slog.Debug("writing token", "gsa", g.Name, "file", tokenFile)
-	return writeFileAtomic(tokenFile, token)
+	if err := writeFileAtomic(tokenFile, token); err != nil {
+		return err
+	}
+	slog.Info("token renewed", "gsa", g.Name, "file", tokenFile, "expiresIn", expIn.String())
+	return nil
 }
 
 // CheckToken returns nil if tokenFile holds a JWT that has not yet expired.
@@ -92,9 +115,12 @@ func (g *GSA) token(ctx context.Context, metadataServerURL string) ([]byte, erro
 	}
 	defer res.Body.Close()
 
-	body, err := io.ReadAll(res.Body)
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading metadata server response: %w", err)
+	}
+	if len(body) > maxResponseSize {
+		return nil, fmt.Errorf("metadata server response exceeds %d bytes", maxResponseSize)
 	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("metadata server returned status %d: %s", res.StatusCode, body)
@@ -105,9 +131,9 @@ func (g *GSA) token(ctx context.Context, metadataServerURL string) ([]byte, erro
 // tokenExpiresIn returns the remaining time until the JWT expires. The token
 // signature is not verified; only the exp claim is inspected.
 func tokenExpiresIn(token string) (time.Duration, error) {
-	claims := jwt.MapClaims{}
-	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
-		return 0, fmt.Errorf("parsing token: %w", err)
+	claims, err := parseClaims(token)
+	if err != nil {
+		return 0, err
 	}
 	exp, err := claims.GetExpirationTime()
 	if err != nil {
@@ -117,6 +143,25 @@ func tokenExpiresIn(token string) (time.Duration, error) {
 		return 0, errors.New("token has no exp claim")
 	}
 	return time.Until(exp.Time), nil
+}
+
+// hasAudience reports whether the JWT was issued for audience.
+func hasAudience(token, audience string) bool {
+	claims, err := parseClaims(token)
+	if err != nil {
+		return false
+	}
+	aud, err := claims.GetAudience()
+	return err == nil && slices.Contains(aud, audience)
+}
+
+// parseClaims decodes the claims of a JWT without verifying its signature.
+func parseClaims(token string) (jwt.MapClaims, error) {
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
+		return nil, fmt.Errorf("parsing token: %w", err)
+	}
+	return claims, nil
 }
 
 // writeFileAtomic writes data to path via a temp file and rename, creating

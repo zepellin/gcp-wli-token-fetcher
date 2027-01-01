@@ -23,13 +23,17 @@ var testGSA = GSA{
 // generateJWT returns a signed JWT expiring after expiresIn.
 func generateJWT(t *testing.T, expiresIn time.Duration) string {
 	t.Helper()
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	return signJWT(t, jwt.MapClaims{
 		"aud": testGSA.Audience,
 		"sub": testGSA.Name,
 		"iat": time.Now().Unix(),
 		"exp": time.Now().Add(expiresIn).Unix(),
 	})
-	signed, err := token.SignedString([]byte("test-secret"))
+}
+
+func signJWT(t *testing.T, claims jwt.MapClaims) string {
+	t.Helper()
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte("test-secret"))
 	if err != nil {
 		t.Fatalf("failed to sign test token: %v", err)
 	}
@@ -58,6 +62,13 @@ func newMetadataServer(t *testing.T, token string, requests *int) *httptest.Serv
 	}))
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+func TestClientIgnoresProxy(t *testing.T) {
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport.Proxy != nil {
+		t.Error("metadata requests must not go through a proxy, it would see the token")
+	}
 }
 
 func TestToken(t *testing.T) {
@@ -109,6 +120,15 @@ func TestToken(t *testing.T) {
 		}
 		if got != nil {
 			t.Errorf("token() = %s, want nil on error", got)
+		}
+	})
+
+	t.Run("oversized response", func(t *testing.T) {
+		var requests int
+		ts := newMetadataServer(t, strings.Repeat("x", maxResponseSize+1), &requests)
+
+		if _, err := testGSA.token(ctx, ts.URL); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Errorf("token() error = %v, want the response to be rejected as too large", err)
 		}
 	})
 
@@ -204,6 +224,49 @@ func TestRefreshToken(t *testing.T) {
 			t.Errorf("token file = %s, want %s", got, want)
 		}
 	})
+
+	t.Run("renews token issued for another audience", func(t *testing.T) {
+		want := generateJWT(t, time.Hour)
+		var requests int
+		ts := newMetadataServer(t, want, &requests)
+		tokenFile := filepath.Join(t.TempDir(), "token")
+		existing := signJWT(t, jwt.MapClaims{"aud": "another-audience", "exp": time.Now().Add(time.Hour).Unix()})
+		if err := os.WriteFile(tokenFile, []byte(existing), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := testGSA.RefreshToken(ctx, tokenFile, ts.URL, threshold); err != nil {
+			t.Fatalf("RefreshToken() returned an error: %v", err)
+		}
+		got, _ := os.ReadFile(tokenFile)
+		if string(got) != want {
+			t.Error("RefreshToken() kept a token issued for another audience")
+		}
+	})
+
+	for name, response := range map[string]string{
+		"not a JWT":   "<html>login</html>",
+		"empty":       "",
+		"without exp": signJWT(t, jwt.MapClaims{"aud": testGSA.Audience}),
+	} {
+		t.Run("keeps existing token when the response is "+name, func(t *testing.T) {
+			var requests int
+			ts := newMetadataServer(t, response, &requests)
+			existing := generateJWT(t, time.Minute) // below threshold, triggers renewal
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(tokenFile, []byte(existing), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := testGSA.RefreshToken(ctx, tokenFile, ts.URL, threshold); err == nil {
+				t.Error("RefreshToken() did not return an error for an unusable response")
+			}
+			got, _ := os.ReadFile(tokenFile)
+			if string(got) != existing {
+				t.Errorf("RefreshToken() replaced a valid token with %q", got)
+			}
+		})
+	}
 
 	t.Run("keeps existing token when server unreachable", func(t *testing.T) {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))

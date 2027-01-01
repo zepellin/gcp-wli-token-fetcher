@@ -14,10 +14,11 @@ identity token but cannot mint one itself.
 On startup, and then every `RENEW_INTERVAL`, the fetcher:
 
 1. Reads the existing token from `TOKEN_FILE` (if present) and inspects its JWT
-   `exp` claim. The signature is not verified.
-2. If the token is missing, unparseable, has no `exp` claim, or expires within
+   `exp` and `aud` claims. The signature is not verified.
+2. If the token is missing, unparseable, has no `exp` claim, was issued for an
+   audience other than `TOKEN_AUDIENCE`, or expires within
    `TOKEN_RENEW_THRESHOLD`, it requests a new identity token from the metadata
-   server (10s timeout):
+   server (10s timeout, never through `HTTP_PROXY`):
 
    ```http
    GET {METADATA_SERVER_URL}/computeMetadata/v1/instance/service-accounts/{GSA_NAME}/identity?audience={TOKEN_AUDIENCE}&scope={TOKEN_SCOPE}
@@ -30,8 +31,8 @@ On startup, and then every `RENEW_INTERVAL`, the fetcher:
    and the file is world-readable (`0644`), so a container running as a
    different user can read it.
 
-A failed fetch is logged and retried on the next tick. The existing token is
-left untouched and the process keeps running. It stops on `SIGTERM`/`SIGINT`.
+A fetch that fails, or that returns anything but a JWT with an `exp` claim, is
+logged and retried on the next tick. The existing token is left untouched and the process keeps running. It stops on `SIGTERM`/`SIGINT`.
 
 ## Prerequisites
 
