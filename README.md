@@ -36,6 +36,9 @@ logged and retried after 1s, 2s, 4s and so on, up to `RENEW_INTERVAL`. The
 existing token is left untouched and the process keeps running. It stops on
 `SIGTERM`/`SIGINT`.
 
+It exits with code `1` at startup if the configuration is invalid or if it cannot
+write to the directory of `TOKEN_FILE`.
+
 ## Prerequisites
 
 The metadata server must be able to issue identity tokens for `GSA_NAME`. That

@@ -92,6 +92,19 @@ func CheckToken(tokenFile string) error {
 	return nil
 }
 
+// CheckWritable returns an error if a token cannot be written to tokenFile. An
+// existing token is left untouched.
+func CheckWritable(tokenFile string) error {
+	if info, err := os.Stat(tokenFile); err == nil && info.IsDir() {
+		return fmt.Errorf("%s is a directory", tokenFile)
+	}
+	tmp, err := createTemp(tokenFile)
+	if err != nil {
+		return err
+	}
+	return errors.Join(tmp.Close(), os.Remove(tmp.Name()))
+}
+
 // token fetches an identity token for the service account from the metadata
 // server.
 func (g *GSA) token(ctx context.Context, metadataServerURL string) ([]byte, error) {
@@ -169,14 +182,9 @@ func parseClaims(token string) (jwt.MapClaims, error) {
 // the token is typically consumed by another container running as a
 // different user.
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- readable by other containers, see above
-		return fmt.Errorf("creating token directory: %w", err)
-	}
-
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	tmp, err := createTemp(path)
 	if err != nil {
-		return fmt.Errorf("creating temp token file: %w", err)
+		return err
 	}
 	defer os.Remove(tmp.Name())
 
@@ -187,6 +195,20 @@ func writeFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("replacing token file: %w", err)
 	}
 	return nil
+}
+
+// createTemp creates a temp file next to path, and the parent directories as
+// needed.
+func createTemp(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- readable by other containers, see writeFileAtomic
+		return nil, fmt.Errorf("creating token directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return nil, fmt.Errorf("creating temp token file: %w", err)
+	}
+	return tmp, nil
 }
 
 func writeAndClose(f *os.File, data []byte) error {
