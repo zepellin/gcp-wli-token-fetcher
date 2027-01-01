@@ -66,7 +66,8 @@ deletes the file after reading it by default.
 ## Configuration
 
 Options can be set via an environment variable or a command-line flag. The flag
-wins if both are provided.
+wins if both are provided. Any other argument, such as `check` without the dash,
+is an error (exit code `2`).
 
 | Env var                 | Flag                 | Required | Default                           | Description                                                                  |
 | ----------------------- | -------------------- | -------- | --------------------------------- | ---------------------------------------------------------------------------- |

@@ -49,6 +49,14 @@ func main() {
 	metadataServerURL := flag.String("metadataserverurl", getEnv("METADATA_SERVER_URL", "http://metadata.google.internal"), "Metadata server URL. Default \"http://metadata.google.internal\". Envar METADATA_SERVER_URL")
 	flag.Parse()
 
+	// Parsing stops at the first argument that is not a flag, so all flags after
+	// it would be ignored, and "check" without the dash would start a fetcher.
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument: %q\n", flag.Arg(0))
+		flag.Usage()
+		os.Exit(2) // like the flag package for an unknown flag
+	}
+
 	if *showVersion {
 		fmt.Printf("Version: %s\nCommit: %s\nBuild Date: %s\n", version, commit, date)
 		return
