@@ -179,8 +179,10 @@ go test -v ./...                            # test
 docker build -t gcp-wli-token-fetcher .     # container image
 ```
 
-CI runs build and tests on pushes and pull requests to `main`, and a
-[gosec](https://github.com/securego/gosec) scan on every push and weekly.
+CI runs build, tests and a container image build on pushes and pull requests to
+`main`, and a [gosec](https://github.com/securego/gosec) scan on every push and
+weekly. A finding fails the scan. Fix it, or accept it with a
+`#nosec <rule> -- <reason>` comment in the code.
 
 ## Releases
 

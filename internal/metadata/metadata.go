@@ -43,7 +43,7 @@ func newClient() *http.Client {
 // another audience, or expiring soon, and writes it atomically so readers never
 // observe a partial token. On error the existing file is left untouched.
 func (g *GSA) RefreshToken(ctx context.Context, tokenFile, metadataServerURL string, renewThreshold time.Duration) error {
-	if existing, err := os.ReadFile(tokenFile); err == nil {
+	if existing, err := os.ReadFile(tokenFile); err == nil { // #nosec G304 -- the operator chooses the path
 		expIn, err := tokenExpiresIn(string(existing))
 		switch {
 		case err != nil:
@@ -78,7 +78,7 @@ func (g *GSA) RefreshToken(ctx context.Context, tokenFile, metadataServerURL str
 
 // CheckToken returns nil if tokenFile holds a JWT that has not yet expired.
 func CheckToken(tokenFile string) error {
-	data, err := os.ReadFile(tokenFile)
+	data, err := os.ReadFile(tokenFile) // #nosec G304 -- the operator chooses the path
 	if err != nil {
 		return fmt.Errorf("reading token file: %w", err)
 	}
@@ -170,7 +170,7 @@ func parseClaims(token string) (jwt.MapClaims, error) {
 // different user.
 func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- readable by other containers, see above
 		return fmt.Errorf("creating token directory: %w", err)
 	}
 
@@ -190,13 +190,9 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func writeAndClose(f *os.File, data []byte) error {
-	if err := f.Chmod(0o644); err != nil {
-		f.Close()
-		return err
+	if err := f.Chmod(0o644); err != nil { // #nosec G302 -- readable by other containers, see writeFileAtomic
+		return errors.Join(err, f.Close())
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	_, err := f.Write(data)
+	return errors.Join(err, f.Close())
 }

@@ -6,11 +6,13 @@ on:
     paths-ignore:
       - '.github/**'
       - '**.md'
+  # No path filter here: "build" is a required status check on main, and a
+  # required check that is skipped by a filter stays pending and blocks the merge.
   pull_request:
     branches: [ "main" ]
-    paths-ignore:
-      - '.github/**'
-      - '**.md'
+
+permissions:
+  contents: read
 
 jobs:
 
@@ -29,4 +31,21 @@ jobs:
       run: go build -v .
 
     - name: Test
-      run: go test -v ./...
+      run: go test -race -v ./...
+
+  # Same build as container-release.yaml, so that a broken Dockerfile shows up in
+  # the pull request and not after the release has been published.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Build image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        platforms: linux/amd64,linux/arm64
+        push: false
