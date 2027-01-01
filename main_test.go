@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +16,55 @@ import (
 )
 
 const metadataURL = "http://metadata.google.internal"
+
+// TestMain runs main when a test starts this test binary as a child process.
+func TestMain(m *testing.M) {
+	if os.Getenv("TEST_RUN_MAIN") != "" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestCommandLineArguments(t *testing.T) {
+	testCases := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantOutput string
+	}{
+		{"only flags", []string{"-version"}, 0, "Version: dev"},
+		{"missing dash", []string{"check"}, 2, `unexpected argument: "check"`},
+		{"value after a boolean flag", []string{"-check", "true", "-file", "token"}, 2, `unexpected argument: "true"`},
+		{"empty", []string{""}, 2, `unexpected argument: ""`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], tc.args...)
+			// A complete configuration, so that an ignored argument starts the fetcher.
+			cmd.Env = append(os.Environ(),
+				"TEST_RUN_MAIN=1",
+				"TOKEN_FILE="+filepath.Join(t.TempDir(), "token"),
+				"GSA_NAME=gsa",
+				"TOKEN_AUDIENCE=aud",
+				"METADATA_SERVER_URL=http://127.0.0.1:1",
+			)
+			output, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil {
+				t.Fatalf("could not start the child process: %v", err)
+			}
+			if code := cmd.ProcessState.ExitCode(); code != tc.wantCode {
+				t.Errorf("exit code = %d, want %d", code, tc.wantCode)
+			}
+			if !strings.Contains(string(output), tc.wantOutput) {
+				t.Errorf("output = %q, want it to contain %q", output, tc.wantOutput)
+			}
+		})
+	}
+}
 
 func TestNewConfig(t *testing.T) {
 	valid := func() (config, error) {

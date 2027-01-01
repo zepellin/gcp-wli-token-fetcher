@@ -66,7 +66,8 @@ deletes the file after reading it by default.
 ## Configuration
 
 Options can be set via an environment variable or a command-line flag. The flag
-wins if both are provided.
+wins if both are provided. Any other argument, such as `check` without the dash,
+is an error (exit code `2`).
 
 | Env var                 | Flag                 | Required | Default                           | Description                                                                  |
 | ----------------------- | -------------------- | -------- | --------------------------------- | ---------------------------------------------------------------------------- |
@@ -106,6 +107,12 @@ ghcr.io/zepellin/gcp-wli-token-fetcher:latest      # latest non-prerelease
 
 The image is built `FROM scratch` and contains only the binary
 (`/gcp-wli-token-fetcher`, the entrypoint) and CA certificates.
+
+It runs as the non-root user `65532`, which must be able to write to the
+directory of `TOKEN_FILE`. A Kubernetes `emptyDir` allows that by default. Host
+directories and Docker volumes usually belong to root, so either give them to
+that user (`chown 65532 <directory>`) or run the container as their owner
+(`runAsUser` in Kubernetes, `--user` in Docker).
 
 ### Kubernetes sidecar
 
@@ -166,9 +173,9 @@ spec:
 
 The fetcher needs no privileges, and the `securityContext` above meets the
 [Restricted](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted)
-Pod Security Standard. `runAsUser` is required with `runAsNonRoot` because the
-image runs as root by default. Any other user works too, as long as it can write
-to the volume. An `emptyDir` is created with mode `0777` unless configured otherwise.
+Pod Security Standard. `runAsUser` is only needed for images up to `0.4.3`, which
+run as root by default. Any other user works too, as long as it can write to the
+volume. An `emptyDir` is created with mode `0777` unless configured otherwise.
 
 #### Using `-check` in probes
 

@@ -27,4 +27,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /gcp-wli-token-fetcher /gcp-wli-token-fetcher
+# Non-root by default. The IDs are numeric because there is no /etc/passwd here.
+# Without a group, Docker would use the root group.
+USER 65532:65532
 ENTRYPOINT ["/gcp-wli-token-fetcher"]
