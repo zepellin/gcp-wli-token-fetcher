@@ -322,6 +322,51 @@ func TestCheckToken(t *testing.T) {
 	})
 }
 
+func TestCheckWritable(t *testing.T) {
+	t.Run("creates parent directories and leaves no file behind", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "nested", "dir")
+		if err := CheckWritable(filepath.Join(dir, "token")); err != nil {
+			t.Fatalf("CheckWritable() returned an error: %v", err)
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("directory was not created: %v", err)
+		}
+		if len(files) != 0 {
+			t.Errorf("CheckWritable() left files behind: %v", files)
+		}
+	})
+
+	t.Run("keeps existing token", func(t *testing.T) {
+		tokenFile := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(tokenFile, []byte("existing"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckWritable(tokenFile); err != nil {
+			t.Fatalf("CheckWritable() returned an error: %v", err)
+		}
+		if content, err := os.ReadFile(tokenFile); err != nil || string(content) != "existing" {
+			t.Errorf("token file holds %q (error %v), want it unchanged", content, err)
+		}
+	})
+
+	t.Run("token file is a directory", func(t *testing.T) {
+		if err := CheckWritable(t.TempDir()); err == nil {
+			t.Error("CheckWritable() did not return an error for a directory")
+		}
+	})
+
+	t.Run("directory cannot be created", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckWritable(filepath.Join(file, "token")); err == nil {
+			t.Error("CheckWritable() did not return an error for a file as parent directory")
+		}
+	})
+}
+
 func TestTokenExpiresIn(t *testing.T) {
 	t.Run("valid token", func(t *testing.T) {
 		expIn, err := tokenExpiresIn(generateJWT(t, time.Hour))

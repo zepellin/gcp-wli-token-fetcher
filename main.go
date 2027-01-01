@@ -79,6 +79,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Without this check, the problem would stay hidden while an existing token
+	// is valid, and the workload would fail when that token expires.
+	if err := metadata.CheckWritable(cfg.tokenFile); err != nil {
+		slog.Error("token file is not writable", "file", cfg.tokenFile, "uid", os.Getuid(), "error", err)
+		os.Exit(1)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

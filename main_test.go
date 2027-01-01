@@ -26,6 +26,40 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// runMain runs main in a child process with a complete configuration, so that a
+// problem it ignores starts the fetcher. It returns the exit code and the output.
+func runMain(t *testing.T, tokenFile string, args ...string) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], args...)
+	cmd.Env = append(os.Environ(),
+		"TEST_RUN_MAIN=1",
+		"TOKEN_FILE="+tokenFile,
+		"GSA_NAME=gsa",
+		"TOKEN_AUDIENCE=aud",
+		"METADATA_SERVER_URL=http://127.0.0.1:1",
+	)
+	output, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil {
+		t.Fatalf("could not start the child process: %v", err)
+	}
+	return cmd.ProcessState.ExitCode(), string(output)
+}
+
+// newToken returns a JWT for audience "aud" that is valid for an hour.
+func newToken(t *testing.T) []byte {
+	t.Helper()
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"aud": "aud",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(token)
+}
+
 func TestCommandLineArguments(t *testing.T) {
 	testCases := []struct {
 		name       string
@@ -41,29 +75,50 @@ func TestCommandLineArguments(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], tc.args...)
-			// A complete configuration, so that an ignored argument starts the fetcher.
-			cmd.Env = append(os.Environ(),
-				"TEST_RUN_MAIN=1",
-				"TOKEN_FILE="+filepath.Join(t.TempDir(), "token"),
-				"GSA_NAME=gsa",
-				"TOKEN_AUDIENCE=aud",
-				"METADATA_SERVER_URL=http://127.0.0.1:1",
-			)
-			output, err := cmd.CombinedOutput()
-			if cmd.ProcessState == nil {
-				t.Fatalf("could not start the child process: %v", err)
-			}
-			if code := cmd.ProcessState.ExitCode(); code != tc.wantCode {
+			code, output := runMain(t, filepath.Join(t.TempDir(), "token"), tc.args...)
+			if code != tc.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tc.wantCode)
 			}
-			if !strings.Contains(string(output), tc.wantOutput) {
+			if !strings.Contains(output, tc.wantOutput) {
 				t.Errorf("output = %q, want it to contain %q", output, tc.wantOutput)
 			}
 		})
 	}
+}
+
+func TestStopsWhenTokenCannotBeWritten(t *testing.T) {
+	stops := func(t *testing.T, tokenFile string) {
+		t.Helper()
+		code, output := runMain(t, tokenFile)
+		if want := "token file is not writable"; code != 1 || !strings.Contains(output, want) {
+			t.Errorf("exit code = %d, output = %q, want code 1 and %q", code, output, want)
+		}
+	}
+
+	t.Run("directory cannot be created", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stops(t, filepath.Join(file, "token"))
+	})
+
+	// Without the check, this would only show up when the token is due for renewal.
+	t.Run("read-only directory with a valid token", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root can write to a read-only directory")
+		}
+		dir := t.TempDir()
+		tokenFile := filepath.Join(dir, "token")
+		if err := os.WriteFile(tokenFile, newToken(t), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(dir, 0o700) }) // so that it can be deleted
+		stops(t, tokenFile)
+	})
 }
 
 func TestNewConfig(t *testing.T) {
@@ -138,15 +193,9 @@ func TestNewConfig(t *testing.T) {
 }
 
 func TestRun(t *testing.T) {
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"aud": "aud",
-		"exp": time.Now().Add(time.Hour).Unix(),
-	}).SignedString([]byte("test-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := newToken(t)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(token))
+		w.Write(token)
 	}))
 	t.Cleanup(ts.Close)
 
