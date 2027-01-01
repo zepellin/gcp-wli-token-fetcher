@@ -120,7 +120,7 @@ spec:
   serviceAccountName: my-wli-sa-name # bound to GSA_NAME via Workload Identity
   initContainers:
     - name: gcp-wli-token-fetcher
-      image: ghcr.io/zepellin/gcp-wli-token-fetcher:latest
+      image: ghcr.io/zepellin/gcp-wli-token-fetcher:latest # pin a version in production
       restartPolicy: Always
       startupProbe:
         exec:
@@ -136,6 +136,15 @@ spec:
           value: AzureADTokenExchange
         - name: TOKEN_SCOPE
           value: user_impersonation
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
       resources:
         requests:
           cpu: 20m
@@ -154,6 +163,12 @@ spec:
     - name: tokenstore
       emptyDir: {}
 ```
+
+The fetcher needs no privileges, and the `securityContext` above meets the
+[Restricted](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted)
+Pod Security Standard. `runAsUser` is required with `runAsNonRoot` because the
+image runs as root by default. Any other user works too, as long as it can write
+to the volume. An `emptyDir` is created with mode `0777` unless configured otherwise.
 
 #### Using `-check` in probes
 
