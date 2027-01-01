@@ -186,7 +186,7 @@ weekly. A finding fails the scan. Fix it, or accept it with a
 
 ## Releases
 
-Creating a **GitHub Release** triggers two workflows:
+Publishing a **GitHub Release** triggers two workflows:
 
 - [release.yaml](.github/workflows/release.yaml) attaches standalone binaries
   for `linux` and `darwin` (`amd64`, `arm64`) to the release.
