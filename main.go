@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -21,6 +22,10 @@ var (
 	commit  = "none"
 	date    = "unknown"
 )
+
+// initialRetryDelay is the wait after a first failed refresh. It doubles with
+// every consecutive failure, up to the renew interval.
+const initialRetryDelay = time.Second
 
 type config struct {
 	tokenFile         string
@@ -69,22 +74,20 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, cfg); err != nil {
-		slog.Error(err.Error())
-		os.Exit(1)
-	}
+	run(ctx, cfg)
 }
 
-// newConfig validates the raw flag values and parses durations.
+// newConfig validates the raw flag values, so that a typo stops the process at
+// startup instead of failing on every refresh.
 func newConfig(tokenFile, gsaName, audience, scope, metadataServerURL, interval, renewThreshold string) (config, error) {
 	var missing []string
-	for name, value := range map[string]string{
-		"-file":     tokenFile,
-		"-gsaname":  gsaName,
-		"-audience": audience,
+	for _, arg := range []struct{ name, value string }{
+		{"-file", tokenFile},
+		{"-gsaname", gsaName},
+		{"-audience", audience},
 	} {
-		if value == "" {
-			missing = append(missing, name)
+		if arg.value == "" {
+			missing = append(missing, arg.name)
 		}
 	}
 	if len(missing) > 0 {
@@ -103,13 +106,21 @@ func newConfig(tokenFile, gsaName, audience, scope, metadataServerURL, interval,
 	if err != nil {
 		return config{}, fmt.Errorf("invalid renewthreshold %q: %w", renewThreshold, err)
 	}
+	if parsedThreshold < 0 {
+		return config{}, fmt.Errorf("renewthreshold must not be negative, got %q", renewThreshold)
+	}
+
+	serverURL, err := url.Parse(metadataServerURL)
+	if err != nil || serverURL.Host == "" || (serverURL.Scheme != "http" && serverURL.Scheme != "https") {
+		return config{}, fmt.Errorf("metadataserverurl must look like http://host, got %q", metadataServerURL)
+	}
 
 	return config{
 		tokenFile:         tokenFile,
 		gsaName:           gsaName,
 		audience:          audience,
 		scope:             scope,
-		metadataServerURL: metadataServerURL,
+		metadataServerURL: strings.TrimRight(metadataServerURL, "/"),
 		interval:          parsedInterval,
 		renewThreshold:    parsedThreshold,
 	}, nil
@@ -123,31 +134,40 @@ func checkToken(tokenFile string) error {
 	return metadata.CheckToken(tokenFile)
 }
 
-// run refreshes the token once at startup and then on every interval tick
-// until ctx is cancelled.
-func run(ctx context.Context, cfg config) error {
+// run keeps the token file fresh until ctx is cancelled.
+func run(ctx context.Context, cfg config) {
 	gsa := metadata.GSA{
 		Name:     cfg.gsaName,
 		Audience: cfg.audience,
 		Scope:    cfg.scope,
 	}
 
-	refresh := func() {
-		if err := gsa.RefreshToken(ctx, cfg.tokenFile, cfg.metadataServerURL, cfg.renewThreshold); err != nil {
-			slog.Error("token refresh failed", "error", err)
-		}
-	}
-	refresh()
+	poll(ctx, cfg.interval, func() error {
+		return gsa.RefreshToken(ctx, cfg.tokenFile, cfg.metadataServerURL, cfg.renewThreshold)
+	})
+	slog.Info("shutting down")
+}
 
-	ticker := time.NewTicker(cfg.interval)
-	defer ticker.Stop()
+// poll calls refresh immediately and then on every interval until ctx is
+// cancelled. Failures are retried sooner, with exponential backoff: the GKE
+// metadata server can take a few seconds to accept requests from a new Pod, and
+// waiting a full interval would needlessly delay the workload.
+func poll(ctx context.Context, interval time.Duration, refresh func() error) {
+	retryDelay := initialRetryDelay
 	for {
+		wait := interval
+		if err := refresh(); err == nil {
+			retryDelay = initialRetryDelay
+		} else if ctx.Err() == nil { // a request aborted by the shutdown is not a failure
+			wait = min(retryDelay, interval)
+			retryDelay = 2 * wait
+			slog.Error("token refresh failed", "error", err, "retryIn", wait.String())
+		}
+
 		select {
 		case <-ctx.Done():
-			slog.Info("shutting down")
-			return nil
-		case <-ticker.C:
-			refresh()
+			return
+		case <-time.After(wait):
 		}
 	}
 }

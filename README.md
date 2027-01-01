@@ -32,7 +32,9 @@ On startup, and then every `RENEW_INTERVAL`, the fetcher:
    different user can read it.
 
 A fetch that fails, or that returns anything but a JWT with an `exp` claim, is
-logged and retried on the next tick. The existing token is left untouched and the process keeps running. It stops on `SIGTERM`/`SIGINT`.
+logged and retried after 1s, 2s, 4s and so on, up to `RENEW_INTERVAL`. The
+existing token is left untouched and the process keeps running. It stops on
+`SIGTERM`/`SIGINT`.
 
 ## Prerequisites
 
@@ -124,7 +126,7 @@ spec:
         exec:
           command: ["/gcp-wli-token-fetcher", "-check"]
         periodSeconds: 2
-        failureThreshold: 45 # ~90s, longer than RENEW_INTERVAL
+        failureThreshold: 45 # ~90s, enough for several fetch attempts
       env:
         - name: TOKEN_FILE
           value: /var/run/tokensource/token
@@ -159,8 +161,10 @@ spec:
   native sidecar. As a regular container (e.g. `extraContainers`), keep the wait loop.
 - The probe uses the container's env (`TOKEN_FILE`). If you pass `-file` in
   `args` instead, add it to the probe command too.
-- If the first fetch fails, the next try waits for `RENEW_INTERVAL`. Make the
-  probe window (`periodSeconds × failureThreshold`) longer than that to avoid a restart.
+- The GKE metadata server [can take a few seconds](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity)
+  to accept requests from a new Pod, so the first fetches may fail. Leave room for
+  several attempts (after 1s, 2s, 4s and so on) in the probe window
+  (`periodSeconds × failureThreshold`) to avoid a restart.
 - `-check` also works as a liveness probe: it restarts the fetcher once the
   token has expired. Avoid it as a readiness probe, because an expired token
   would make the whole Pod unready.
