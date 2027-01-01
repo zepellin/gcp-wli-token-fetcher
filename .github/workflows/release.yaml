@@ -2,11 +2,10 @@ name: Release
 
 on:
   release:
-    types: [created]
+    types: [published] # "created" does not fire for releases saved as a draft first
 
 permissions:
     contents: write
-    packages: write
 
 jobs:
   releases-matrix:
@@ -18,7 +17,8 @@ jobs:
         goarch: [amd64, arm64]
     steps:
     - uses: actions/checkout@v7
-    - uses: wangyoucao577/go-release-action@v1
+    # Third-party action with write access to releases, hence pinned to a commit.
+    - uses: wangyoucao577/go-release-action@279495102627de7960cbc33434ab01a12bae144b # v1.55
       env:
         CGO_ENABLED: 0
       with:
@@ -31,5 +31,5 @@ jobs:
           -s -w
           -X main.version=${{ github.event.release.tag_name }}
           -X main.commit=${{ github.sha }}
-          -X main.date=${{ github.event.release.created_at }}
+          -X main.date=${{ github.event.release.published_at }}
         build_flags: "-trimpath"

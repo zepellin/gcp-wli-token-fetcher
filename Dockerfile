@@ -1,11 +1,9 @@
 ############################
 # STEP 1 build executable binary
 ############################
-FROM golang:1.27-alpine AS builder
-
-ARG VERSION=dev
-ARG COMMIT=none
-ARG DATE=unknown
+# Runs on the platform of the build machine and cross-compiles for the target
+# platform, which is much faster than emulating the target with QEMU.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 
 WORKDIR /src
 
@@ -14,7 +12,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath \
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=none
+ARG DATE=unknown
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
     -o /gcp-wli-token-fetcher
 

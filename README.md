@@ -14,10 +14,11 @@ identity token but cannot mint one itself.
 On startup, and then every `RENEW_INTERVAL`, the fetcher:
 
 1. Reads the existing token from `TOKEN_FILE` (if present) and inspects its JWT
-   `exp` claim. The signature is not verified.
-2. If the token is missing, unparseable, has no `exp` claim, or expires within
+   `exp` and `aud` claims. The signature is not verified.
+2. If the token is missing, unparseable, has no `exp` claim, was issued for an
+   audience other than `TOKEN_AUDIENCE`, or expires within
    `TOKEN_RENEW_THRESHOLD`, it requests a new identity token from the metadata
-   server (10s timeout):
+   server (10s timeout, never through `HTTP_PROXY`):
 
    ```http
    GET {METADATA_SERVER_URL}/computeMetadata/v1/instance/service-accounts/{GSA_NAME}/identity?audience={TOKEN_AUDIENCE}&scope={TOKEN_SCOPE}
@@ -30,8 +31,10 @@ On startup, and then every `RENEW_INTERVAL`, the fetcher:
    and the file is world-readable (`0644`), so a container running as a
    different user can read it.
 
-A failed fetch is logged and retried on the next tick. The existing token is
-left untouched and the process keeps running. It stops on `SIGTERM`/`SIGINT`.
+A fetch that fails, or that returns anything but a JWT with an `exp` claim, is
+logged and retried after 1s, 2s, 4s and so on, up to `RENEW_INTERVAL`. The
+existing token is left untouched and the process keeps running. It stops on
+`SIGTERM`/`SIGINT`.
 
 ## Prerequisites
 
@@ -117,13 +120,13 @@ spec:
   serviceAccountName: my-wli-sa-name # bound to GSA_NAME via Workload Identity
   initContainers:
     - name: gcp-wli-token-fetcher
-      image: ghcr.io/zepellin/gcp-wli-token-fetcher:latest
+      image: ghcr.io/zepellin/gcp-wli-token-fetcher:latest # pin a version in production
       restartPolicy: Always
       startupProbe:
         exec:
           command: ["/gcp-wli-token-fetcher", "-check"]
         periodSeconds: 2
-        failureThreshold: 45 # ~90s, longer than RENEW_INTERVAL
+        failureThreshold: 45 # ~90s, enough for several fetch attempts
       env:
         - name: TOKEN_FILE
           value: /var/run/tokensource/token
@@ -133,6 +136,15 @@ spec:
           value: AzureADTokenExchange
         - name: TOKEN_SCOPE
           value: user_impersonation
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
       resources:
         requests:
           cpu: 20m
@@ -152,14 +164,22 @@ spec:
       emptyDir: {}
 ```
 
+The fetcher needs no privileges, and the `securityContext` above meets the
+[Restricted](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted)
+Pod Security Standard. `runAsUser` is required with `runAsNonRoot` because the
+image runs as root by default. Any other user works too, as long as it can write
+to the volume. An `emptyDir` is created with mode `0777` unless configured otherwise.
+
 #### Using `-check` in probes
 
 - The startupProbe only holds back the main container when the fetcher is a
   native sidecar. As a regular container (e.g. `extraContainers`), keep the wait loop.
 - The probe uses the container's env (`TOKEN_FILE`). If you pass `-file` in
   `args` instead, add it to the probe command too.
-- If the first fetch fails, the next try waits for `RENEW_INTERVAL`. Make the
-  probe window (`periodSeconds × failureThreshold`) longer than that to avoid a restart.
+- The GKE metadata server [can take a few seconds](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity)
+  to accept requests from a new Pod, so the first fetches may fail. Leave room for
+  several attempts (after 1s, 2s, 4s and so on) in the probe window
+  (`periodSeconds × failureThreshold`) to avoid a restart.
 - `-check` also works as a liveness probe: it restarts the fetcher once the
   token has expired. Avoid it as a readiness probe, because an expired token
   would make the whole Pod unready.
@@ -174,12 +194,14 @@ go test -v ./...                            # test
 docker build -t gcp-wli-token-fetcher .     # container image
 ```
 
-CI runs build and tests on pushes and pull requests to `main`, and a
-[gosec](https://github.com/securego/gosec) scan on every push and weekly.
+CI runs build, tests and a container image build on pushes and pull requests to
+`main`, and a [gosec](https://github.com/securego/gosec) scan on every push and
+weekly. A finding fails the scan. Fix it, or accept it with a
+`#nosec <rule> -- <reason>` comment in the code.
 
 ## Releases
 
-Creating a **GitHub Release** triggers two workflows:
+Publishing a **GitHub Release** triggers two workflows:
 
 - [release.yaml](.github/workflows/release.yaml) attaches standalone binaries
   for `linux` and `darwin` (`amd64`, `arm64`) to the release.
